@@ -1,7 +1,8 @@
+import mongoose from "mongoose";
 import User from "../models/User.js";
 import Message from "../models/Message.js";
-import { hasImageKitConfig } from "../lib/imagekit.js";
-import { get } from "mongoose";
+import { hasImageKitConfig, uploadChatMedia } from "../lib/imagekit.js";
+import { getReceiverSocketId, io } from "../lib/socket.js";
 
 
 export async function getUsersForSidebar(req, res) {
@@ -20,8 +21,9 @@ export async function getUsersForSidebar(req, res) {
 
 export async function getConversationsForSidebar(req, res) {
     try {
-        const loggedInUserId = req.user.id;
-        
+        // aggregate() does not cast strings to ObjectId, so use the ObjectId itself
+        const loggedInUserId = req.user._id;
+
         const conversations = await Message.aggregate([
             { $match: {$or: [{ senderId: loggedInUserId }, { receiverId: loggedInUserId }]} },
             {
@@ -46,7 +48,11 @@ export async function getConversationsForSidebar(req, res) {
 export async function getMessages(req, res) {
     try {
         const {id: userToChat} = req.params;
-        const MyId = req.user.id;
+        const MyId = req.user._id;
+
+        if (!mongoose.isValidObjectId(userToChat)) {
+            return res.status(400).json({ error: "Invalid user id" });
+        }
 
         const messages = await Message.find({
             $or: [
@@ -65,10 +71,18 @@ export async function getMessages(req, res) {
 
 export async function sendMessage(req, res) {
     try {
-        const { text } = req.body;
-        const { id: receiverId }= req.params;
-        const senderId = req.user.id;
-        
+        const text = req.body.text?.trim();
+        const { id: receiverId } = req.params;
+        const senderId = req.user._id;
+
+        if (!text && !req.file) {
+            return res.status(400).json({ error: "Message must have text or media" });
+        }
+
+        if (!mongoose.isValidObjectId(receiverId)) {
+            return res.status(400).json({ error: "Invalid receiver id" });
+        }
+
         let imageUrl;
         let videoUrl;
 
@@ -91,10 +105,10 @@ export async function sendMessage(req, res) {
 
         await newMessage.save();
 
-        const getReceiverSocketId = getReceiverSocketId(receiverId);
+        const receiverSocketId = getReceiverSocketId(receiverId);
 
-        if(getReceiverSocketId) {
-            io.to(getReceiverSocketId).emit("newMessage", newMessage);
+        if (receiverSocketId) {
+            io.to(receiverSocketId).emit("newMessage", newMessage);
         }
 
         res.status(201).json(newMessage);
